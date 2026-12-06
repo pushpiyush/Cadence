@@ -7,8 +7,8 @@
 #define WM_WPM_UPDATE (WM_APP + 2)
 #define TRAY_ID 1
 #define ID_TRAY_EXIT 1001
-#define WIDGET_W 140
-#define WIDGET_H 46
+#define WIDGET_W 93
+#define WIDGET_H 23
 
 // min seconds typing before it is considere for a wpm
 #define MIN_SECONDS 3
@@ -88,7 +88,7 @@ int main()
     }
 
     SetLayeredWindowAttributes(g_widget, 0, 235, LWA_ALPHA);     // slightly see through
-    SetWindowRgn(g_widget, CreateRoundRectRgn(0, 0, WIDGET_W + 1, WIDGET_H + 1, WIDGET_H, WIDGET_H), TRUE);   // pill shape
+    SetWindowRgn(g_widget, CreateRoundRectRgn(0, 0, WIDGET_W + 1, WIDGET_H + 1, 6, 6), TRUE);   // pill shape
     ShowWindow(g_widget, SW_SHOWNOACTIVATE);
 
     // ctrl+c to close the program
@@ -432,14 +432,15 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     static HFONT bigFont = NULL;
     static HFONT smallFont = NULL;
     static int shown_wpm = -1;      // -1 means no number to show
+    static int last_wpm = -1;       // wpm of the last finished session, -1 means none yet
     static int mode = 2;            // 0 = typing, 1 = session finished, 2 = idle
 
     switch (msg) {
     case WM_CREATE:
-        bigFont = CreateFontA(-24, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        bigFont = CreateFontA(-14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                               DEFAULT_PITCH, "Segoe UI");
-        smallFont = CreateFontA(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        smallFont = CreateFontA(-8, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                 DEFAULT_PITCH, "Segoe UI");
         return 0;
@@ -447,6 +448,7 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     case WM_WPM_UPDATE:
         shown_wpm = (int) wParam;
         mode = (int) lParam;
+        if (lParam == 1) last_wpm = (int) wParam;
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
@@ -466,10 +468,10 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 
         int midY = rc.bottom / 2;
         if (mode == 0) {
-            drawDot(hdc, 24, midY, 9.0, COLOR_GLOW, COLOR_BG);
-            drawDot(hdc, 24, midY, 5.0, COLOR_GREEN, COLOR_GLOW);
+            drawDot(hdc, 9, midY, 4.0, COLOR_GLOW, COLOR_BG);
+            drawDot(hdc, 9, midY, 2.5, COLOR_GREEN, COLOR_GLOW);
         } else {
-            drawDot(hdc, 24, midY, 5.0, COLOR_GRAY, COLOR_BG);
+            drawDot(hdc, 9, midY, 2.5, COLOR_GRAY, COLOR_BG);
         }
 
         char number[16];
@@ -485,14 +487,22 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         int baseline = (rc.bottom - tm.tmHeight) / 2 + tm.tmAscent - 2;
 
         SetTextColor(hdc, COLOR_TEXT);
-        TextOutA(hdc, 42, baseline, number, lstrlenA(number));
+        TextOutA(hdc, 18, baseline, number, lstrlenA(number));
 
         SIZE sz;
         GetTextExtentPoint32A(hdc, number, lstrlenA(number), &sz);
 
         SelectObject(hdc, smallFont);
         SetTextColor(hdc, COLOR_DIM);
-        TextOutA(hdc, 42 + sz.cx + 6, baseline, "WPM", 3);
+        TextOutA(hdc, 18 + sz.cx + 3, baseline, "WPM", 3);
+
+        // last session's wpm, tiny, bottom right
+        if (last_wpm >= 0) {
+            char last[16];
+            snprintf(last, sizeof(last), "%d", last_wpm);
+            SetTextAlign(hdc, TA_RIGHT | TA_BASELINE);
+            TextOutA(hdc, rc.right - 5, rc.bottom - 4, last, lstrlenA(last));
+        }
 
         EndPaint(hwnd, &ps);
         return 0;
