@@ -53,13 +53,14 @@ flowchart LR
 | `g_hwnd` | the hidden window, only exists so the tray icon has someone to send messages to |
 | `g_widget` | the floating widget window |
 | `g_iconIdle` / `g_iconTyping` | the gray and the green dot icons for the tray |
+| `g_dpi` | the screen's DPI, used by `px()` to scale sizes |
 
 Inside `WidgetWndProc` there are a few more that only the widget cares about:
 
 | Variable | What it is |
 |----------|-----------|
 | `shown_wpm` | the big number on the widget (-1 means show `--`) |
-| `last_wpm` | the wpm of the last finished session (small number, bottom right) |
+| `last_wpm` | the wpm of the last finished session (dimmed number on the left) |
 | `mode` | 0 = typing, 1 = session finished, 2 = idle |
 
 ---
@@ -71,11 +72,12 @@ Nothing fancy, it just builds everything and then sits in a loop forever.
 ```mermaid
 flowchart TD
     A["program starts"] --> B["InitializeCriticalSection: create the lock"]
-    B --> C["register class + create hidden window g_hwnd"]
+    B --> B2["SetProcessDPIAware and read the screen DPI"]
+    B2 --> C["register class + create hidden window g_hwnd"]
     C --> D{"window created?"}
     D -- "no" --> X["print error and quit"]
     D -- "yes" --> E["register class + create the widget g_widget"]
-    E --> F["make it see through, round the corners, show it without stealing focus"]
+    E --> F["placeWidget at the left end of the taskbar, start the 250 ms stay-on-top timer"]
     F --> G["SetConsoleCtrlHandler so ctrl+c closes it nicely"]
     G --> H["makeDotIcon x2: gray and green"]
     H --> I["Shell_NotifyIconA NIM_ADD: put the icon in the tray"]
@@ -93,7 +95,8 @@ A couple of things worth knowing:
 
 - The **timer is created before the hook** on purpose. The moment the hook is installed, keys can start arriving. If the timer didn't exist yet, a key press would try to use a `NULL` timer and crash.
 - The **message loop is not optional**. A low level keyboard hook only works if the thread that installed it keeps running a message loop. Windows delivers the hook calls through that loop. This is also where all the window messages (paint, tray clicks, our own wpm updates) get handled.
-- The widget is created with `WS_EX_NOACTIVATE` and shown with `SW_SHOWNOACTIVATE`, so it never steals focus from what you are typing in.
+- The widget is created with `WS_EX_NOACTIVATE` and shown with `SWP_NOACTIVATE`, so it never steals focus from what you are typing in.
+- Every 250 ms a `WM_TIMER` puts the widget back on top (skipped while a menu is open), so the taskbar doesn't cover it.
 
 ---
 
@@ -204,12 +207,10 @@ flowchart TD
     C --> D{"lParam == 1? (session finished)"}
     D -- "yes" --> E["last_wpm = wParam"]
     D -- "no" --> F
-    E --> F["InvalidateRect: please repaint"]
-    F --> G["Windows sends WM_PAINT"]
-    G --> H["WM_PAINT draws the widget"]
+    E --> F["paintWidget: redraw right away"]
 ```
 
-`InvalidateRect` doesn't draw anything by itself. It just says "this window is out of date", and Windows then sends `WM_PAINT` when it's convenient.
+There is no `WM_PAINT` here. A layered window that uses `UpdateLayeredWindow` is given its whole picture directly, so `paintWidget` is called whenever something changes (and once in `WM_CREATE`).
 
 ---
 
@@ -269,35 +270,36 @@ Things worth understanding here:
 - **Why minus 5?** The timer fires 5 seconds *after* the last key. So the time between `start_time` and "now" includes 5 seconds where you weren't typing at all. We subtract that so it doesn't drag your wpm down.
 - **Why throw away short sessions?** After the minus 5, a short burst (say you typed one word) leaves almost no time, and dividing by almost nothing makes a huge fake wpm (that was the 800 wpm bug). So anything under `MIN_SECONDS` (3) is ignored.
 - **Resetting happens inside the lock.** That way a new key press can't sneak in half way and get mixed up with the old session. The next key press will see `key_count == 0` and start a fresh session.
-- A finished session (`mode 1`) is the only one that updates `last_wpm`, the little number at the bottom right. A too short one (`mode 2`) leaves it alone.
+- A finished session (`mode 1`) is the only one that updates `last_wpm`, the dimmed number on the left. A too short one (`mode 2`) leaves it alone.
 
 ---
 
-## 7. How the widget gets drawn (`WM_PAINT`)
+## 7. How the widget gets drawn (`paintWidget`)
 
 ```mermaid
 flowchart TD
-    A["WM_PAINT"] --> B["BeginPaint, get the client rect"]
-    B --> C["fill the whole thing with the dark background"]
-    C --> D{"mode == 0 (typing)?"}
-    D -- "yes" --> E["draw a big dim green dot, then a smaller bright green dot on top (the glow)"]
-    D -- "no" --> F["draw a small gray dot"]
-    E --> G
-    F --> G["pick the text: -- if shown_wpm below 0, otherwise the number"]
-    G --> H["draw the number with the big font"]
-    H --> I["measure its width, draw WPM right after it in the small dim font"]
-    I --> J{"last_wpm >= 0?"}
-    J -- "yes" --> K["draw last_wpm right aligned at the bottom right"]
-    J -- "no" --> L
-    K --> L["EndPaint"]
+    A["paintWidget"] --> B["make a 32 bit bitmap in memory, starts all black"]
+    B --> C["build the text: -- WPM if shown_wpm below 0, otherwise N WPM"]
+    C --> D{"last_wpm >= 0?"}
+    D -- "yes" --> E["draw last_wpm dimmed, then a thin separator line"]
+    D -- "no" --> F
+    E --> F{"mode == 0 (typing)?"}
+    F -- "yes" --> G["draw a green dot"]
+    F -- "no" --> H["draw a gray dot"]
+    G --> I["draw the number and WPM in white"]
+    H --> I
+    I --> J["turn each pixel's brightness into its opacity"]
+    J --> K["UpdateLayeredWindow: put the picture on screen"]
 ```
 
 Some bits:
 
-- **`drawDot`** draws a circle pixel by pixel with `SetPixelV`. For pixels near the edge it blends the dot color with the color underneath, based on how much of the pixel the circle covers. That's what makes the edge smooth instead of jagged (basically hand made anti aliasing). The glow is just two dots, a bigger dark green one with a smaller bright green one on top.
-- The number's vertical position comes from the font's metrics so it's centered properly.
-- "WPM" is placed after the number by measuring the number's width with `GetTextExtentPoint32A`, so it works for 2 digit and 3 digit numbers.
-- `WM_ERASEBKGND` returns 1 (meaning "I already handled it"), so Windows doesn't wipe the window before every paint, which would flicker.
+- **Black means see through.** Everything is drawn on black, then the brightest color channel of each pixel becomes its alpha. So only the text, line and dot are visible.
+- Fully black pixels get alpha 1 instead of 0. They look invisible but can still be clicked and dragged.
+- **`drawDot`** draws a circle pixel by pixel with `SetPixelV`. For pixels near the edge it blends the dot color with the color underneath, based on how much of the pixel the circle covers. That's what makes the edge smooth instead of jagged (basically hand made anti aliasing).
+- The text's vertical position comes from its measured height, so it's centered properly.
+- Everything is placed left to right. `GetTextExtentPoint32A` measures the last wpm so the line and dot go right after it.
+- `makeFont` uses Segoe UI Variable Text, and falls back to Segoe UI on older Windows.
 
 ### Dragging the widget
 
@@ -364,7 +366,11 @@ The order in the cleanup matters: **unhook first**, so no more key presses can a
 | `realTimeSpeed` | pool | computes the live wpm and posts it | `TypingWorkerCallback` |
 | `TimerCallback` | pool | after 5 quiet seconds, computes the final wpm and resets | thread pool timer |
 | `WidgetWndProc` | main | handles the widget's messages and draws it | Windows |
-| `drawDot` | main | draws a smooth circle pixel by pixel | `WM_PAINT` |
+| `px` | main | scales a size to the screen DPI | `main`, drawing code |
+| `placeWidget` | main | puts the widget at the left end of the taskbar | `main` |
+| `makeFont` | main | creates the widget font | `WM_CREATE` |
+| `paintWidget` | main | draws the whole widget | `WidgetWndProc` |
+| `drawDot` | main | draws a smooth circle pixel by pixel | `paintWidget` |
 | `TrayWndProc` | main | handles tray clicks and the Exit command | Windows |
 | `showMenu` | main | shows the right click menu | both window procs |
 | `updateTray` | any | changes the tray tooltip | workers |
@@ -382,8 +388,9 @@ The order in the cleanup matters: **unhook first**, so no more key presses can a
 | `MIN_SECONDS` | 3 | below this, a session is too short to trust |
 | 1 word | 5 characters | the standard way to measure wpm |
 | Tooltip refresh | every 500 ms at most | no need to spam the tray |
-| Widget size | 93 x 23 | tiny on purpose, only noticeable if you look |
-| Widget opacity | 235 / 255 | slightly see through |
+| Widget size | 128 x 32 (at 96 DPI, scaled by `px`) | small on purpose |
+| Widget background | transparent | only the text, line and dot show |
+| Stay-on-top refresh | every 250 ms | keeps the widget above the taskbar |
 
 Formula, used in both places:
 
@@ -397,7 +404,7 @@ wpm = (total_keys / 5) / minutes
 
 - **A key press runs code on two threads at once.** The hook runs on the main thread, and the actual counting runs on a pool thread. The lock exists because of that.
 - **The hook must stay fast.** That is why it only filters and submits, and never prints, draws or locks.
-- **Nothing outside the main thread draws.** They only post messages.
+- **Nothing outside the main thread draws the widget.** They only post messages.
 - **The first key of a session is special.** It sets `start_time` and turns the tray dot green. Every later key just counts.
 - **Live wpm and final wpm are calculated in two different places** (`realTimeSpeed` and `TimerCallback`) with slightly different rules: live clamps short times up to 3 seconds, final subtracts the 5 second wait and throws away anything shorter than 3.
 - **The timer is one shot.** Its period is 0, so it fires once and only fires again if a new key restarts it.
