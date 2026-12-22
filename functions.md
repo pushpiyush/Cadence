@@ -57,42 +57,27 @@ HWND CreateWindowExA(
    Return: handle to the new window or NULL if fails.
     <hr>
  
-* **SetLayeredWindowAttributes():** Sets the transparency of the layered widget (235 out of 255, so it is slightly see through).
+* **UpdateLayeredWindow():** Puts the finished widget picture on screen, with a separate opacity for every pixel. The background is fully see through.
 ```
-BOOL SetLayeredWindowAttributes(
-    [in] HWND     hwnd,
-    [in] COLORREF crKey,
-    [in] BYTE     bAlpha,
-    [in] DWORD    dwFlags
+BOOL UpdateLayeredWindow(
+    [in]           HWND          hWnd,
+    [in, optional] HDC           hdcDst,
+    [in, optional] POINT         *pptDst,
+    [in, optional] SIZE          *psize,
+    [in, optional] HDC           hdcSrc,
+    [in, optional] POINT         *pptSrc,
+    [in]           COLORREF      crKey,
+    [in, optional] BLENDFUNCTION *pblend,
+    [in]           DWORD         dwFlags
 );
 ```
     <hr>
  
-* **SetWindowRgn():** Cuts the window to a shape. Here it is used to round the corners of the widget.
-```
-int SetWindowRgn(
-    [in] HWND hWnd,
-    [in] HRGN hRgn,
-    [in] BOOL bRedraw
-);
-```
-    <hr>
- 
-* **ShowWindow():** Shows or hides a window. `SW_SHOWNOACTIVATE` shows it without stealing focus from whatever you are typing in.
+* **ShowWindow():** Shows or hides a window. Left clicking the tray icon uses it. `SW_SHOWNOACTIVATE` shows the widget without stealing focus from whatever you are typing in.
 ```
 BOOL ShowWindow(
     [in] HWND hWnd,
     [in] int  nCmdShow
-);
-```
-    <hr>
- 
-* **InvalidateRect():** Marks the widget as needing a redraw, so Windows sends WM_PAINT.
-```
-BOOL InvalidateRect(
-    [in] HWND       hWnd,
-    [in] const RECT *lpRect,
-    [in] BOOL       bErase
 );
 ```
     <hr>
@@ -158,15 +143,24 @@ BOOL GetCursorPos(
 ```
     <hr>
  
-* **SystemParametersInfoA():** With `SPI_GETWORKAREA` it gives the screen area without the taskbar, used to put the widget on the top right at the start.
+* **FindWindowA() / GetWindowRect() / SetWindowPos():** Find the taskbar, get its position and put the widget at its left end. `SetWindowPos()` with `HWND_TOPMOST` also keeps the widget on top.
 ```
-BOOL SystemParametersInfoA(
-    [in]      UINT  uiAction,
-    [in]      UINT  uiParam,
-    [in, out] PVOID pvParam,
-    [in]      UINT  fWinIni
+BOOL SetWindowPos(
+    [in]           HWND hWnd,
+    [in, optional] HWND hWndInsertAfter,
+    [in]           int  X,
+    [in]           int  Y,
+    [in]           int  cx,
+    [in]           int  cy,
+    [in]           UINT uFlags
 );
 ```
+    <hr>
+ 
+* **SetTimer() / KillTimer():** A window timer that sends `WM_TIMER` to the widget every 250 ms.
+    <hr>
+ 
+* **SetProcessDPIAware() / GetDeviceCaps() / MulDiv():** Keep the text sharp on scaled screens. `px()` uses `MulDiv()` to scale sizes by the DPI.
  
 ## Also used:
 * **KBDLLHOOKSTRUCT:** 
@@ -219,11 +213,12 @@ The hook, the tray window and the widget all run off this one loop. The low leve
 Messages used:
 * `WM_TRAYICON` (`WM_APP + 1`): our own message, sent by the tray icon on click.
 * `WM_WPM_UPDATE` (`WM_APP + 2`): our own message, sent to the widget with the new wpm.
-* `WM_PAINT`: draws the widget.
-* `WM_ERASEBKGND`: returns 1 so Windows doesn't erase the background (avoids flicker).
+* `WM_CREATE`: makes the font and draws the widget the first time.
+* `WM_TIMER`: puts the widget back on top, unless a menu is open.
 * `WM_NCHITTEST`: returns `HTCAPTION` so the whole widget acts like a title bar and can be dragged.
 * `WM_NCRBUTTONUP`: right click on the widget, opens the menu.
 * `WM_COMMAND`: menu item clicked.
+* `WM_CLOSE`: posted by the ctrl+c handler to close the program.
 * `WM_DESTROY`: cleanup / ends the loop.
  
 # For timer
@@ -332,36 +327,22 @@ HICON CreateIconIndirect(
 ```
     <hr>
  
-* **CreateFontA():** Makes the fonts for the widget (Segoe UI). A negative height means pixel height of the characters.
+* **CreateFontA():** Makes the font for the widget (Segoe UI Variable Text, or Segoe UI on older Windows). A negative height means pixel height of the characters.
     <hr>
  
-* **BeginPaint() / EndPaint():** Must surround all drawing done in WM_PAINT.
-```
-HDC BeginPaint(
-    [in]  HWND          hWnd,
-    [out] LPPAINTSTRUCT lpPaint
-);
-```
+* **CreateCompatibleDC() / SelectObject() / DeleteDC() / DeleteObject():** `paintWidget()` draws into a bitmap in memory, then cleans up these objects.
     <hr>
  
 * **SetPixelV():** Sets one pixel. Used by `drawDot()` to draw a smooth circle manually (edge pixels are blended between the dot color and the color under it).
     <hr>
  
-* **TextOutA() / GetTextExtentPoint32A() / GetTextMetricsA():** Draws text, measures its width (so "WPM" can be placed right after the number) and gets the font height (to centre the text vertically).
+* **SetBkMode() / SetTextColor() / TextOutA() / GetTextExtentPoint32A():** Draw text with no background box and measure its size (to place things left to right and centre the text vertically).
     <hr>
  
-* **CreateRoundRectRgn():** Makes the rounded rectangle region used to cut the widget corners.
-```
-HRGN CreateRoundRectRgn(
-    [in] int x1,
-    [in] int y1,
-    [in] int x2,
-    [in] int y2,
-    [in] int w,
-    [in] int h
-);
-```
-   `w` and `h` are the size of the corner ellipse, a bigger value means rounder corners.
+* **CreateSolidBrush() / FillRect():** Draw the thin line between the last WPM and the dot.
+    <hr>
+ 
+* **GdiFlush():** Makes sure drawing is finished before the pixels are edited directly.
  
 # For closing
 * **SetConsoleCtrlHandler():** Lets ctrl+c in the console close the program properly. The handler posts `WM_CLOSE` to the hidden window instead of killing the process, so the hook, timer and tray icon are cleaned up.
@@ -389,9 +370,8 @@ wpm = (total_characters / 5) / time_in_minutes
 Widget modes (`WM_WPM_UPDATE`, lParam):
 | lParam | Meaning | Dot |
 |--------|---------|-----|
-| 0 | typing, live wpm | green with glow |
+| 0 | typing, live wpm | green |
 | 1 | session finished, final wpm | gray |
 | 2 | idle / session too short, shows `--` | gray |
  
-The small number at the bottom right is the wpm of the last finished session. Sessions that were too short don't change it.
- 
+The dimmed number on the left is the wpm of the last finished session. Sessions that were too short don't change it.
