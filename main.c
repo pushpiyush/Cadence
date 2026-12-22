@@ -1,3 +1,8 @@
+/*
+ * AI use:
+ * - I used ChatGPT to learn Windows functions and concepts, such as the low-level keyboard hook.
+ * - I used Claude to modify parts of this code and UI, such as the tray icon and widget.
+ */
 #include <stdio.h>
 #include <math.h>
 #include <windows.h>
