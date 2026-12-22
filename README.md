@@ -1,6 +1,6 @@
 # Cadence
 
-#### Video Demo: [PASTE YOUR VIDEO URL HERE]
+#### Video Demo: 
 
 #### Description:
 
