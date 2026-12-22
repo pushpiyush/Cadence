@@ -7,17 +7,18 @@
 #define WM_WPM_UPDATE (WM_APP + 2)
 #define TRAY_ID 1
 #define ID_TRAY_EXIT 1001
-#define WIDGET_W 93
-#define WIDGET_H 23
+#define WIDGET_W 128
+#define WIDGET_H 32
+#define ID_PLACE_TIMER 2
 
 // min seconds typing before it is considere for a wpm
 #define MIN_SECONDS 3
 
-#define COLOR_BG    RGB(24, 24, 27)
-#define COLOR_TEXT  RGB(244, 244, 245)
-#define COLOR_DIM   RGB(113, 113, 122)
-#define COLOR_GLOW  RGB(31, 66, 45)
-#define COLOR_GREEN RGB(74, 222, 128)
+#define COLOR_BG    RGB(0, 0, 0)     // black = see through
+#define COLOR_TEXT  RGB(255, 255, 255)
+#define COLOR_DIM   RGB(171, 171, 171)
+#define COLOR_LINE  RGB(74, 74, 74)
+#define COLOR_GREEN RGB(108, 203, 95)
 #define COLOR_GRAY  RGB(113, 113, 122)
 
 VOID CALLBACK TypingWorkerCallback(PTP_CALLBACK_INSTANCE Instance, PVOID Context);
@@ -33,6 +34,10 @@ HICON makeDotIcon(COLORREF color);
 void drawDot(HDC hdc, int cx, int cy, double r, COLORREF color, COLORREF under);
 void updateTray(const char *tip);
 void showMenu(HWND owner);
+int px(int v);
+void placeWidget(void);
+HFONT makeFont(void);
+void paintWidget(HWND hwnd, HFONT font, int shown_wpm, int last_wpm, int mode);
 
 PTP_TIMER g_DebounceTimer = NULL;
 volatile LONG key_count = 0;
@@ -44,12 +49,20 @@ HWND g_widget = NULL;           // widget
 HICON g_iconTyping = NULL;      // green dot
 HICON g_iconIdle = NULL;        // grey dot
 
+int g_dpi = 96;
+
 
 int main()
 {
     printf("Program's started.\n");
 
     InitializeCriticalSection(&g_lock);
+
+    // to keep the text sharp on scaled screen
+    SetProcessDPIAware();
+    HDC dc = GetDC(NULL);
+    g_dpi = GetDeviceCaps(dc, LOGPIXELSX);
+    ReleaseDC(NULL, dc);
 
     // hidden window for the tray icon to send its messages.
     WNDCLASSA wc = {0};
@@ -73,23 +86,19 @@ int main()
     wcw.lpszClassName = "WpmWidgetWindow";
     RegisterClassA(&wcw);
 
-    // initially its on the top right but can be dragged anywhere
-    RECT work;
-    SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
-
+    // place the widget on the left end of the taskbar
     g_widget = CreateWindowExA(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
         wcw.lpszClassName, "WPM", WS_POPUP,
-        work.right - WIDGET_W - 20, work.top + 20, WIDGET_W, WIDGET_H,
+        0, 0, px(WIDGET_W), px(WIDGET_H),
         NULL, NULL, wc.hInstance, NULL);
     if (g_widget == NULL) {
         printf("Failed to create widget. Error: %lu\n", GetLastError());
         return 1;
     }
 
-    SetLayeredWindowAttributes(g_widget, 0, 235, LWA_ALPHA);     // slightly see through
-    SetWindowRgn(g_widget, CreateRoundRectRgn(0, 0, WIDGET_W + 1, WIDGET_H + 1, 6, 6), TRUE);   // pill shape
-    ShowWindow(g_widget, SW_SHOWNOACTIVATE);
+    placeWidget();
+    SetTimer(g_widget, ID_PLACE_TIMER, 250, NULL);
 
     // ctrl+c to close the program
     SetConsoleCtrlHandler(ConsoleHandler, TRUE);
@@ -427,86 +436,148 @@ void showMenu(HWND owner) {
     DestroyMenu(menu);
 }
 
-// draws the widget
+int px(int v) {
+    return MulDiv(v, g_dpi, 96);
+}
+
+// starting spot, left end of the taskbar
+void placeWidget(void) {
+    HWND bar = FindWindowA("Shell_TrayWnd", NULL);
+    if (bar == NULL) return;
+
+    RECT barRc;
+    GetWindowRect(bar, &barRc);
+
+    int x = barRc.left + px(8);
+    int y = barRc.top + (barRc.bottom - barRc.top - px(WIDGET_H)) / 2;
+    SetWindowPos(g_widget, HWND_TOPMOST, x, y, 0, 0,
+                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+// set the font same as windows', and Segoe UI for oder window
+HFONT makeFont(void) {
+    const char *names[] = { "Segoe UI Variable Text", "Segoe UI" };
+    HDC dc = GetDC(NULL);
+    HFONT font = NULL;
+
+    for (int i = 0; i < 2; i++) {
+        font = CreateFontA(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                           DEFAULT_PITCH, names[i]);
+        char got[LF_FACESIZE] = "";
+        HGDIOBJ old = SelectObject(dc, font);
+        GetTextFaceA(dc, sizeof(got), got);
+        SelectObject(dc, old);
+
+        if (i == 1 || lstrcmpiA(got, names[i]) == 0) break;
+        DeleteObject(font);
+    }
+
+    ReleaseDC(NULL, dc);
+    return font;
+}
+
+// draws on black, then brightness becomes opacity.
+void paintWidget(HWND hwnd, HFONT font, int shown_wpm, int last_wpm, int mode) {
+    RECT rc = { 0, 0, px(WIDGET_W), px(WIDGET_H) };
+
+    BITMAPINFO bi = {0};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = rc.right;
+    bi.bmiHeader.biHeight = -rc.bottom;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    DWORD *pixels = NULL;
+    HDC hdc = CreateCompatibleDC(NULL);
+    HBITMAP bmp = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
+    HGDIOBJ oldBmp = SelectObject(hdc, bmp);
+    HGDIOBJ oldFont = SelectObject(hdc, font);
+
+    SetBkMode(hdc, TRANSPARENT);
+
+    char number[24];
+    if (shown_wpm < 0) snprintf(number, sizeof(number), "-- WPM");
+    else snprintf(number, sizeof(number), "%d WPM", shown_wpm);
+
+    char last[16] = "";
+    if (last_wpm >= 0) snprintf(last, sizeof(last), "%d", last_wpm);
+
+    SIZE ns, ls = {0};
+    GetTextExtentPoint32A(hdc, number, lstrlenA(number), &ns);
+    if (last[0]) GetTextExtentPoint32A(hdc, last, lstrlenA(last), &ls);
+
+    int x = px(4);
+    int midY = rc.bottom / 2;
+    int textY = (rc.bottom - ns.cy) / 2;
+
+    if (last[0]) {
+        SetTextColor(hdc, COLOR_DIM);
+        TextOutA(hdc, x, textY, last, lstrlenA(last));
+        x += ls.cx + px(8);
+
+        RECT line = { x, midY - px(7), x + px(1), midY + px(7) };
+        HBRUSH lb = CreateSolidBrush(COLOR_LINE);
+        FillRect(hdc, &line, lb);
+        DeleteObject(lb);
+        x += px(1) + px(8);
+    }
+
+    drawDot(hdc, x + px(4), midY, px(7) / 2.0,
+            mode == 0 ? COLOR_GREEN : COLOR_GRAY, COLOR_BG);
+    x += px(7) + px(8);
+
+    SetTextColor(hdc, COLOR_TEXT);
+    TextOutA(hdc, x, textY, number, lstrlenA(number));
+
+    GdiFlush();
+    for (int i = 0; i < rc.right * rc.bottom; i++) {
+        DWORD c = pixels[i];
+        DWORD a = (c >> 16) & 255;
+        if (((c >> 8) & 255) > a) a = (c >> 8) & 255;
+        if ((c & 255) > a) a = c & 255;
+        if (a == 0) a = 1;      // almost invisible, but still clickable
+        pixels[i] = (a << 24) | (c & 0xFFFFFF);
+    }
+
+    SIZE size = { rc.right, rc.bottom };
+    POINT src = { 0, 0 };
+    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    UpdateLayeredWindow(hwnd, NULL, NULL, &size, hdc, &src, 0, &blend, ULW_ALPHA);
+
+    SelectObject(hdc, oldFont);
+    SelectObject(hdc, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(hdc);
+}
+
+// the widget
+
 LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    static HFONT bigFont = NULL;
-    static HFONT smallFont = NULL;
+    static HFONT font = NULL;
     static int shown_wpm = -1;      // -1 means no number to show
     static int last_wpm = -1;       // wpm of the last finished session, -1 means none yet
     static int mode = 2;            // 0 = typing, 1 = session finished, 2 = idle
 
     switch (msg) {
     case WM_CREATE:
-        bigFont = CreateFontA(-14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                              DEFAULT_PITCH, "Segoe UI");
-        smallFont = CreateFontA(-8, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                DEFAULT_PITCH, "Segoe UI");
+        font = makeFont();
+        paintWidget(hwnd, font, shown_wpm, last_wpm, mode);
+        return 0;
+
+    case WM_TIMER:
+        if (!FindWindowA("#32768", NULL))       // don't cover an open menu
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return 0;
 
     case WM_WPM_UPDATE:
         shown_wpm = (int) wParam;
         mode = (int) lParam;
         if (lParam == 1) last_wpm = (int) wParam;
-        InvalidateRect(hwnd, NULL, FALSE);
+        paintWidget(hwnd, font, shown_wpm, last_wpm, mode);
         return 0;
-
-    case WM_ERASEBKGND:
-        return 1;
-
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC hdc = BeginPaint(hwnd, &ps);
-
-        RECT rc;
-        GetClientRect(hwnd, &rc);
-
-        HBRUSH bg = CreateSolidBrush(COLOR_BG);
-        FillRect(hdc, &rc, bg);
-        DeleteObject(bg);
-
-        int midY = rc.bottom / 2;
-        if (mode == 0) {
-            drawDot(hdc, 9, midY, 4.0, COLOR_GLOW, COLOR_BG);
-            drawDot(hdc, 9, midY, 2.5, COLOR_GREEN, COLOR_GLOW);
-        } else {
-            drawDot(hdc, 9, midY, 2.5, COLOR_GRAY, COLOR_BG);
-        }
-
-        char number[16];
-        if (shown_wpm < 0) snprintf(number, sizeof(number), "--");
-        else snprintf(number, sizeof(number), "%d", shown_wpm);
-
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextAlign(hdc, TA_LEFT | TA_BASELINE);
-
-        SelectObject(hdc, bigFont);
-        TEXTMETRICA tm;
-        GetTextMetricsA(hdc, &tm);
-        int baseline = (rc.bottom - tm.tmHeight) / 2 + tm.tmAscent - 2;
-
-        SetTextColor(hdc, COLOR_TEXT);
-        TextOutA(hdc, 18, baseline, number, lstrlenA(number));
-
-        SIZE sz;
-        GetTextExtentPoint32A(hdc, number, lstrlenA(number), &sz);
-
-        SelectObject(hdc, smallFont);
-        SetTextColor(hdc, COLOR_DIM);
-        TextOutA(hdc, 18 + sz.cx + 3, baseline, "WPM", 3);
-
-        // last session's wpm, tiny, bottom right
-        if (last_wpm >= 0) {
-            char last[16];
-            snprintf(last, sizeof(last), "%d", last_wpm);
-            SetTextAlign(hdc, TA_RIGHT | TA_BASELINE);
-            TextOutA(hdc, rc.right - 5, rc.bottom - 4, last, lstrlenA(last));
-        }
-
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
 
     // to pretend the whole widget as a title bar so it can be draged
     case WM_NCHITTEST:
@@ -517,8 +588,8 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         return 0;
 
     case WM_DESTROY:
-        DeleteObject(bigFont);
-        DeleteObject(smallFont);
+        KillTimer(hwnd, ID_PLACE_TIMER);
+        DeleteObject(font);
         return 0;
     }
 
