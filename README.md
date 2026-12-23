@@ -4,6 +4,8 @@
 
 #### Description:
 
+![Cadence widget showing WPM on the taskbar](images/widget.png)
+
 Cadence is a small Windows program, written in C, that shows my typing speed in words per minute (WPM) while I type in any application. Typing test websites only measure speed during a test, on text that they choose. Cadence measures the typing I do in other programs, so I can see my speed during ordinary work.
 
 The program runs in the background. A small floating widget sits at the left end of the taskbar and shows the current WPM with a dot. The dot is green while I am typing and gray when I stop. After five seconds without a key press, the session ends, the final speed is shown, and it is remembered as the last result. That last result then appears as a dimmed number on the left of the widget, so I can compare it with my next session.
